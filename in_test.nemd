@@ -1,0 +1,75 @@
+# NEMD across a SiC(111)/diamond(111) interface, after Zhao et al., JMRT 37 (2025) 563
+# Full run:  lmp -in in.nemd
+# Test run:  python build.py 80 ; lmp -in in.nemd -var nrelax 300 -var nheat 1000 -var nprod 1000
+variable nrelax index 10000        # NPT steps (1 ns)
+variable nheat  index 100000        # steps to reach steady state
+variable nprod  index 100000       # steps used for averaging
+
+units           metal            # A, ps, eV, K
+atom_style      atomic
+boundary        p p f
+read_data       model.data
+include         geometry.lmp
+pair_style      tersoff
+pair_coeff      * * SiC_1989.tersoff Si C
+timestep        0.0005           # 0.5 fs
+
+# 1. energy minimisation
+min_style       cg
+minimize        1.0e-8 1.0e-8 2000 20000
+
+# 2. relax at 300 K, zero pressure in x and y
+velocity        all create 300.0 4928459 mom yes rot yes dist gaussian
+thermo          100
+thermo_style    custom step temp pe press lx ly
+fix             relax all npt temp 300 300 0.05 x 0 0 0.5 y 0 0 0.5
+run             ${nrelax}
+unfix           relax
+reset_timestep  0
+
+# 3. regions: 50 blocks; 1 fixed + 3 thermostatted at each end
+variable        dz equal ${zmax}/50
+variable        a equal ${dz}
+variable        b equal 4*${dz}
+variable        c equal ${zmax}-4*${dz}
+variable        d equal ${zmax}-${dz}
+region          rlo block INF INF INF INF INF ${a} units box
+region          rhot block INF INF INF INF ${a} ${b} units box
+region          rcold block INF INF INF INF ${c} ${d} units box
+region          rhi block INF INF INF INF ${d} INF units box
+group           lo region rlo
+group           hi region rhi
+group           fixed union lo hi
+group           hot region rhot
+group           cold region rcold
+group           mobile subtract all fixed
+velocity        fixed set 0 0 0
+fix             hold fixed setforce 0 0 0
+
+fix             nve mobile nve
+fix             hot  hot  langevin 350 350 0.1 12345 tally yes
+fix             cold cold langevin 250 250 0.1 67890 tally yes
+
+compute         tmob mobile temp
+thermo_modify   temp tmob
+thermo_style    custom step temp f_hot f_cold
+run             ${nheat}
+
+# 4. production: temperature profile and energy exchanged
+reset_timestep  0
+unfix           hot
+unfix           cold
+fix             hot  hot  langevin 350 350 0.1 12345 tally yes
+fix             cold cold langevin 250 250 0.1 67890 tally yes
+compute         blocks mobile chunk/atom bin/1d z 0.0 ${dz} units box
+variable        nr equal ${nprod}/10
+fix             prof mobile ave/chunk 10 ${nr} ${nprod} blocks temp file temp_profile.dat
+thermo_style    custom step temp f_hot f_cold
+run             ${nprod}
+
+# 5. heat flux J = (|E_hot| + |E_cold|) / (2 A t), converted to W/m2
+variable        t_ps equal ${nprod}*dt
+variable        J equal (abs(f_hot)+abs(f_cold))/(2*${area}*${t_ps})*1.602176634e13
+variable        zi equal ${zint}
+print           "J_W_per_m2 ${J}" file flux.dat
+print           "z_interface ${zi}" append flux.dat
