@@ -1,0 +1,65 @@
+# NEMD: SiC(111) Si face / graphene sheets, heat flows from SiC to graphene
+variable nrelax index 5000
+variable nheat  index 20000
+variable nprod  index 20000
+variable zint equal 99.04332797958729
+variable zmax equal 197.6933279795873
+variable area equal 525.4458273167455
+
+units       metal
+atom_style  atomic
+boundary    p p f
+read_data   graphite.data
+
+pair_style  hybrid tersoff airebo 3.0 lj/cut 10.0
+pair_coeff  * * tersoff SiC_1989.tersoff Si C NULL
+pair_coeff  * * airebo CH.airebo NULL NULL C
+pair_coeff  1 3 lj/cut 0.00704 3.613    # Si - graphene C
+pair_coeff  2 3 lj/cut 0.00284 3.400    # SiC C - graphene C
+timestep    0.0005
+
+min_style   cg
+minimize    1.0e-8 1.0e-8 2000 20000
+
+velocity    all create 300.0 4928459 mom yes rot yes dist gaussian
+thermo      500
+fix         relax all npt temp 300 300 0.05 x 0 0 0.5 y 0 0 0.5
+run         ${nrelax}
+unfix       relax
+reset_timestep 0
+
+region      rlo block INF INF INF INF INF 4 units box
+region      rhot block INF INF INF INF 4 16 units box
+region      rcold block INF INF INF INF 181.6933279795873 193.6933279795873 units box
+region      rhi block INF INF INF INF 193.6933279795873 INF units box
+group       lo region rlo
+group       hi region rhi
+group       fixed union lo hi
+group       hot region rhot
+group       cold region rcold
+group       mobile subtract all fixed
+velocity    fixed set 0 0 0
+fix         hold fixed setforce 0 0 0
+fix         nve mobile nve
+fix         hot  hot  langevin 350 350 0.1 12345 tally yes
+fix         cold cold langevin 250 250 0.1 67890 tally yes
+compute     tmob mobile temp
+thermo_modify temp tmob
+thermo_style custom step temp f_hot f_cold
+run         ${nheat}
+
+reset_timestep 0
+unfix       hot
+unfix       cold
+fix         hot  hot  langevin 350 350 0.1 12345 tally yes
+fix         cold cold langevin 250 250 0.1 67890 tally yes
+compute     blocks mobile chunk/atom bin/1d z 0.0 4.0 units box
+variable    nr equal ${nprod}/10
+fix         prof mobile ave/chunk 10 ${nr} ${nprod} blocks temp file graphite_profile.dat
+thermo_style custom step temp f_hot f_cold
+run         ${nprod}
+
+variable    J equal (abs(f_hot)+abs(f_cold))/(2*${area}*${nprod}*dt)*1.602176634e13
+variable    zi equal ${zint}
+print       "J_W_per_m2 ${J}" file graphite_flux.dat
+print       "z_interface ${zi}" append graphite_flux.dat
